@@ -1,0 +1,326 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>MARGINS OPUS 31 Geospatial Access Map</title>
+    <link rel="stylesheet" href="./vendor/leaflet.css" />
+    <link rel="stylesheet" href="./src/styles.css" />
+  </head>
+  <body>
+    <div id="root"></div>
+    <script src="./vendor/react.development.js"></script>
+    <script src="./vendor/react-dom.development.js"></script>
+    <script src="./vendor/leaflet.js"></script>
+    <script type="module">
+      import {
+        accessCategories,
+        clinics,
+        distanceResults,
+        services,
+        voivodeshipBoundaries,
+        voivodeships,
+        workerLocations,
+      } from './src/sampleData.js';
+
+      const { createElement: h, useEffect, useMemo, useRef, useState } = React;
+      const polandBounds = [
+        [49.0, 14.05],
+        [54.95, 24.25],
+      ];
+
+      function accessMeta(category) {
+        return accessCategories.find((item) => item.id === category) || accessCategories[0];
+      }
+
+      function Control({ label, children }) {
+        return h('label', { className: 'control' }, h('span', null, label), children);
+      }
+
+      function SelectControl({ label, value, onChange, options }) {
+        return h(
+          Control,
+          { label },
+          h(
+            'select',
+            { value, onChange: (event) => onChange(event.target.value) },
+            options.map((option) => h('option', { key: option.value, value: option.value }, option.label))
+          )
+        );
+      }
+
+      function MapView({ visibleClinics, visibleResults, visibleWorkers, selectedVoivodeship, selectedWorkerId, onSelectWorker, onSelectClinic, resetSignal }) {
+        const nodeRef = useRef(null);
+        const mapRef = useRef(null);
+        const layerRef = useRef(null);
+
+        useEffect(() => {
+          const map = L.map(nodeRef.current, { scrollWheelZoom: true, zoomControl: true }).fitBounds(polandBounds);
+          map.setMaxBounds([
+            [48.4, 13.2],
+            [55.4, 25.1],
+          ]);
+          L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+            attribution: '&copy; OpenStreetMap contributors',
+          }).addTo(map);
+          layerRef.current = L.layerGroup().addTo(map);
+          mapRef.current = map;
+          return () => map.remove();
+        }, []);
+
+        useEffect(() => {
+          if (!mapRef.current) return;
+          mapRef.current.fitBounds(polandBounds, { padding: [18, 18] });
+        }, [resetSignal]);
+
+        useEffect(() => {
+          if (!mapRef.current || !layerRef.current) return;
+          const layer = layerRef.current;
+          layer.clearLayers();
+          L.geoJSON(voivodeshipBoundaries, {
+            style: (feature) => {
+              const active = selectedVoivodeship === 'All' || feature.properties.name === selectedVoivodeship;
+              return {
+                color: active ? '#46606f' : '#a9b5bd',
+                fillColor: active ? '#dce8ea' : '#f3f5f6',
+                fillOpacity: active ? 0.3 : 0.12,
+                weight: active ? 1.8 : 0.9,
+              };
+            },
+          }).addTo(layer);
+
+          visibleResults.forEach((result) => {
+            const origin = workerLocations.find((item) => item.location_id === result.origin_location_id);
+            const clinic = clinics.find((item) => item.clinic_id === result.destination_clinic_id);
+            if (!origin || !clinic) return;
+            const meta = accessMeta(result.access_category);
+            L.polyline(
+              [
+                [origin.latitude, origin.longitude],
+                [clinic.latitude, clinic.longitude],
+              ],
+              { color: meta.color, weight: 4, opacity: 0.76, dashArray: meta.dash }
+            )
+              .bindTooltip(`${origin.location_name} to ${clinic.clinic_name}: ${result.distance_km} km (${meta.label})`)
+              .addTo(layer);
+          });
+
+          visibleWorkers.forEach((location) => {
+            const radius = Math.max(7, Math.min(18, location.estimated_number_of_seasonal_workers / 22));
+            L.circleMarker([location.latitude, location.longitude], {
+              radius,
+              color: location.location_id === selectedWorkerId ? '#7a1237' : '#2f6f73',
+              fillColor: location.location_id === selectedWorkerId ? '#d8336e' : '#48a9a6',
+              fillOpacity: 0.82,
+              weight: location.location_id === selectedWorkerId ? 3 : 2,
+            })
+              .on('click', () => onSelectWorker(location.location_id))
+              .bindTooltip(location.location_name)
+              .bindPopup(`<strong>${location.location_name}</strong><br>${location.municipality}, ${location.voivodeship}<br>Aggregated seasonal-worker area: ${location.estimated_number_of_seasonal_workers}<br>Main activity: ${location.main_agricultural_activity}`)
+              .addTo(layer);
+          });
+
+          visibleClinics.forEach((clinic) => {
+            const result = visibleResults.find((item) => item.destination_clinic_id === clinic.clinic_id);
+            const marker = L.marker([clinic.latitude, clinic.longitude], {
+              icon: L.divIcon({
+                className: 'clinic-pin',
+                html: '<span></span>',
+                iconSize: [22, 22],
+                iconAnchor: [11, 11],
+              }),
+            });
+            const route = result
+              ? `<div class="popup-distance" style="border-color:${accessMeta(result.access_category).color}">${result.distance_km} km · car ${result.estimated_travel_time_car} · public transport ${result.estimated_travel_time_public_transport}</div>`
+              : '';
+            marker
+              .on('click', () => onSelectClinic(clinic.clinic_id))
+              .bindTooltip(clinic.clinic_name)
+              .bindPopup(`<div class="popup-title">${clinic.clinic_name}</div><div>${clinic.address}</div><div>${clinic.voivodeship}</div><div class="popup-services">${clinic.services_available.join(', ')}</div>${route}`)
+              .addTo(layer);
+          });
+        }, [visibleClinics, visibleResults, visibleWorkers, selectedVoivodeship, selectedWorkerId, onSelectWorker, onSelectClinic]);
+
+        return h('div', { className: 'map', ref: nodeRef });
+      }
+
+      function ClinicInfoPanel({ clinicsToShow, selectedClinicId, selectedWorker, results, onSelectClinic }) {
+        return h(
+          'aside',
+          { className: 'side-panel', 'aria-label': 'Clinic information cards' },
+          h('div', { className: 'panel-heading' }, h('span', null, '⌖'), h('h2', null, 'Clinic Access')),
+          h('p', { className: 'panel-note' }, 'Clinic records are sourced from NFZ Gdzie się leczyć results for the cervical cancer prevention program. Distances remain prototype estimates from aggregated worker areas.'),
+          h(
+            'div',
+            { className: 'clinic-list' },
+            clinicsToShow.map((clinic) => {
+              const result = results.find((item) => item.destination_clinic_id === clinic.clinic_id);
+              const meta = accessMeta(result?.access_category);
+              return h(
+                'button',
+                {
+                  className: `clinic-card ${clinic.clinic_id === selectedClinicId ? 'active' : ''}`,
+                  key: clinic.clinic_id,
+                  onClick: () => onSelectClinic(clinic.clinic_id),
+                  type: 'button',
+                },
+                h('span', { className: 'card-topline' }, h('span', { className: 'access-chip', style: { backgroundColor: meta.color } }, meta.shortLabel), h('span', null, clinic.voivodeship)),
+                h('strong', null, clinic.clinic_name),
+                h('span', null, clinic.address),
+                h('span', { className: 'services' }, clinic.services_available.join(' · ')),
+                result
+                  ? h('span', { className: 'distance-details' }, `From ${selectedWorker?.location_name}: ${result.distance_km} km, car ${result.estimated_travel_time_car}, public transport ${result.estimated_travel_time_public_transport}`)
+                  : null,
+                h('span', { className: 'micro-grid' }, h('span', null, `Cytology: ${clinic.cytology_available ? 'Yes' : 'No'}`), h('span', null, `Gynaecology: ${clinic.gynaecology_available ? 'Yes' : 'No'}`), h('span', null, `NFZ: ${clinic.NFZ_contract_status}`))
+              );
+            })
+          )
+        );
+      }
+
+      function Legend() {
+        return h(
+          'section',
+          { className: 'legend', 'aria-label': 'Legend' },
+          h('h2', null, 'Legend'),
+          h(
+            'div',
+            { className: 'legend-grid' },
+            h('span', { className: 'worker-symbol' }),
+            h('span', null, 'Aggregated rural worker area'),
+            h('span', { className: 'clinic-symbol' }),
+            h('span', null, 'Clinic or preventive health service'),
+            ...accessCategories.flatMap((category) => [
+              h('span', { className: 'line-symbol', style: { backgroundColor: category.color }, key: `${category.id}-line` }),
+              h('span', { key: `${category.id}-label` }, category.label),
+            ])
+          )
+        );
+      }
+
+      function ExportButton({ rows }) {
+        function exportCsv() {
+          const headers = ['origin_location_id', 'origin_location_name', 'destination_clinic_id', 'clinic_name', 'voivodeship', 'distance_km', 'estimated_travel_time_car', 'estimated_travel_time_public_transport', 'access_category', 'services_available', 'data_quality_note'];
+          const csvRows = rows.map((row) => headers.map((header) => `"${String(row[header] ?? '').replaceAll('"', '""')}"`).join(','));
+          const blob = new Blob([[headers.join(','), ...csvRows].join('\n')], { type: 'text/csv;charset=utf-8;' });
+          const url = URL.createObjectURL(blob);
+          const anchor = document.createElement('a');
+          anchor.href = url;
+          anchor.download = 'margins-selected-clinic-distance-results.csv';
+          anchor.click();
+          URL.revokeObjectURL(url);
+        }
+        return h('button', { className: 'icon-button primary', onClick: exportCsv, type: 'button' }, '↓ Export CSV');
+      }
+
+      function DataTable({ rows }) {
+        return h(
+          'section',
+          { className: 'data-table-section' },
+          h('div', { className: 'section-heading' }, h('span', null, '▦'), h('h2', null, 'Selected Clinic-Distance Results')),
+          h(
+            'div',
+            { className: 'table-wrap' },
+            h(
+              'table',
+              null,
+              h('thead', null, h('tr', null, ['Worker area', 'Clinic', 'Voivodeship', 'Distance', 'Car', 'Public transport', 'Access'].map((label) => h('th', { key: label }, label)))),
+              h(
+                'tbody',
+                null,
+                rows.map((row) =>
+                  h(
+                    'tr',
+                    { key: `${row.origin_location_id}-${row.destination_clinic_id}` },
+                    h('td', null, row.origin_location_name),
+                    h('td', null, row.clinic_name),
+                    h('td', null, row.voivodeship),
+                    h('td', null, `${row.distance_km} km`),
+                    h('td', null, row.estimated_travel_time_car),
+                    h('td', null, row.estimated_travel_time_public_transport),
+                    h('td', null, accessMeta(row.access_category).label)
+                  )
+                )
+              )
+            )
+          )
+        );
+      }
+
+      function App() {
+        const [selectedVoivodeship, setSelectedVoivodeship] = useState('All');
+        const [selectedService, setSelectedService] = useState('All');
+        const [selectedDistance, setSelectedDistance] = useState('All');
+        const [searchTerm, setSearchTerm] = useState('');
+        const [selectedWorkerId, setSelectedWorkerId] = useState('w-maz-01');
+        const [selectedClinicId, setSelectedClinicId] = useState('c-maz-01');
+        const [resetSignal, setResetSignal] = useState(0);
+        const selectedWorker = workerLocations.find((location) => location.location_id === selectedWorkerId) || workerLocations[0];
+        const normalizedSearch = searchTerm.trim().toLowerCase();
+
+        useEffect(() => {
+          if (selectedVoivodeship === 'All') return;
+          if (selectedWorker.voivodeship === selectedVoivodeship) return;
+          const nextWorker = workerLocations.find((location) => location.voivodeship === selectedVoivodeship);
+          if (nextWorker) {
+            setSelectedWorkerId(nextWorker.location_id);
+          }
+        }, [selectedVoivodeship, selectedWorker.voivodeship]);
+
+        const filteredWorkers = useMemo(
+          () =>
+            workerLocations.filter((location) => {
+              const voivodeshipMatch = selectedVoivodeship === 'All' || location.voivodeship === selectedVoivodeship;
+              const searchMatch = location.location_id === selectedWorker.location_id || !normalizedSearch || [location.location_name, location.municipality, location.voivodeship, location.main_agricultural_activity].join(' ').toLowerCase().includes(normalizedSearch);
+              return voivodeshipMatch && searchMatch;
+            }),
+          [normalizedSearch, selectedVoivodeship, selectedWorker.location_id]
+        );
+
+        const filteredResults = useMemo(
+          () =>
+            distanceResults.filter((result) => {
+              if (result.origin_location_id !== selectedWorker.location_id) return false;
+              if (selectedDistance !== 'All' && result.access_category !== selectedDistance) return false;
+              const clinic = clinics.find((item) => item.clinic_id === result.destination_clinic_id);
+              if (!clinic) return false;
+              if (selectedVoivodeship !== 'All' && clinic.voivodeship !== selectedVoivodeship) return false;
+              if (selectedService !== 'All' && !clinic.services_available.includes(selectedService)) return false;
+              if (!normalizedSearch) return true;
+              return [clinic.clinic_name, clinic.address, clinic.municipality, clinic.voivodeship, clinic.services_available.join(' ')].join(' ').toLowerCase().includes(normalizedSearch);
+            }),
+          [normalizedSearch, selectedDistance, selectedService, selectedVoivodeship, selectedWorker]
+        );
+
+        const filteredClinics = clinics.filter((clinic) => filteredResults.some((result) => result.destination_clinic_id === clinic.clinic_id));
+        const exportRows = filteredResults.map((result) => {
+          const clinic = clinics.find((item) => item.clinic_id === result.destination_clinic_id);
+          const origin = workerLocations.find((item) => item.location_id === result.origin_location_id);
+          return { ...result, origin_location_name: origin?.location_name, clinic_name: clinic?.clinic_name, voivodeship: clinic?.voivodeship, services_available: clinic?.services_available.join('; '), data_quality_note: 'Clinic record from NFZ GSL cervical cancer prevention program search; worker origins, boundaries, and travel times are prototype estimates' };
+        });
+
+        function resetFilters() {
+          setSelectedVoivodeship('All');
+          setSelectedService('All');
+          setSelectedDistance('All');
+          setSearchTerm('');
+          setSelectedWorkerId('w-maz-01');
+          setSelectedClinicId('c-maz-01');
+          setResetSignal((value) => value + 1);
+        }
+
+        return h(
+          'main',
+          null,
+          h('header', { className: 'app-header' }, h('div', null, h('p', { className: 'eyebrow' }, 'NCN OPUS 31 Research Prototype'), h('h1', null, 'MARGINS: Screening Access for Seasonal Migrant Women in Rural Poland'), h('p', null, 'Interactive demonstration of aggregated seasonal-worker areas, cervical screening services, and estimated travel burden across all Polish voivodeships.')), h('div', { className: 'ethics-badge' }, h('span', null, '✓'), h('span', null, 'Privacy-preserving: no individual residences or participant locations are shown.'))),
+          h('section', { className: 'toolbar', 'aria-label': 'Map filters' }, h(SelectControl, { label: 'Voivodeship', value: selectedVoivodeship, onChange: setSelectedVoivodeship, options: [{ value: 'All', label: 'All voivodeships' }, ...voivodeships.map((name) => ({ value: name, label: name }))] }), h(SelectControl, { label: 'Clinic service', value: selectedService, onChange: setSelectedService, options: [{ value: 'All', label: 'All screening services' }, ...services.map((name) => ({ value: name, label: name }))] }), h(SelectControl, { label: 'Access category', value: selectedDistance, onChange: setSelectedDistance, options: [{ value: 'All', label: 'All distances' }, ...accessCategories.map((item) => ({ value: item.id, label: item.label }))] }), h(Control, { label: 'Search' }, h('div', { className: 'search-box' }, h('span', null, '⌕'), h('input', { value: searchTerm, onChange: (event) => setSearchTerm(event.target.value), placeholder: 'Clinic, municipality, service' }))), h('button', { className: 'icon-button', type: 'button', onClick: resetFilters }, 'Reset map'), h(ExportButton, { rows: exportRows })),
+          h('section', { className: 'status-strip' }, h('div', null, h('span', null, '⌁'), h('strong', null, selectedWorker.location_name), h('span', null, `${selectedWorker.municipality}, ${selectedWorker.voivodeship}`)), h('div', null, h('strong', null, filteredClinics.length), h('span', null, 'matching clinics')), h('div', null, h('strong', null, filteredWorkers.length), h('span', null, 'visible aggregated worker areas'))),
+          h('section', { className: 'dashboard-grid' }, h('div', { className: 'map-shell' }, h(MapView, { visibleClinics: filteredClinics, visibleResults: filteredResults, visibleWorkers: filteredWorkers, selectedVoivodeship, selectedWorkerId, resetSignal, onSelectWorker: setSelectedWorkerId, onSelectClinic: setSelectedClinicId }), h('div', { className: 'data-disclaimer' }, 'NFZ clinic records loaded. Worker origins, simplified boundaries, and travel-time estimates remain prototype data for research demonstration.')), h(ClinicInfoPanel, { clinicsToShow: filteredClinics, selectedClinicId, selectedWorker, results: filteredResults, onSelectClinic: setSelectedClinicId })),
+          h('section', { className: 'lower-grid' }, h(Legend), h(DataTable, { rows: exportRows }))
+        );
+      }
+
+      ReactDOM.createRoot(document.getElementById('root')).render(h(App));
+    </script>
+  </body>
+</html>
