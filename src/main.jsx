@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
   Activity,
+  Clipboard,
   Download,
   FilterX,
   MapPin,
@@ -340,20 +341,21 @@ function Legend() {
 }
 
 function ExportButton({ rows }) {
-  function exportCsv() {
-    const headers = [
-      'origin_location_id',
-      'origin_location_name',
-      'destination_clinic_id',
-      'clinic_name',
-      'voivodeship',
-      'distance_km',
-      'estimated_travel_time_car',
-      'estimated_travel_time_public_transport',
-      'access_category',
-      'services_available',
-      'data_quality_note',
-    ];
+  const [copyLabel, setCopyLabel] = useState('Copy CSV');
+  const headers = [
+    'origin_location_id',
+    'origin_location_name',
+    'destination_clinic_id',
+    'clinic_name',
+    'voivodeship',
+    'distance_km',
+    'estimated_travel_time_car',
+    'estimated_travel_time_public_transport',
+    'access_category',
+    'services_available',
+    'data_quality_note',
+  ];
+  const csvText = React.useMemo(() => {
     const csvRows = rows.map((row) =>
       headers
         .map((header) => {
@@ -362,20 +364,37 @@ function ExportButton({ rows }) {
         })
         .join(',')
     );
-    const blob = new Blob([[headers.join(','), ...csvRows].join('\n')], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const anchor = document.createElement('a');
-    anchor.href = url;
-    anchor.download = 'margins-selected-clinic-distance-results.csv';
-    anchor.click();
-    URL.revokeObjectURL(url);
+    return [headers.join(','), ...csvRows].join('\r\n');
+  }, [rows]);
+  const csvHref = `data:text/csv;charset=utf-8,%EF%BB%BF${encodeURIComponent(csvText)}`;
+
+  async function copyCsv() {
+    try {
+      await navigator.clipboard.writeText(csvText);
+      setCopyLabel('Copied');
+      window.setTimeout(() => setCopyLabel('Copy CSV'), 1800);
+    } catch {
+      setCopyLabel('Copy failed');
+      window.setTimeout(() => setCopyLabel('Copy CSV'), 1800);
+    }
   }
 
   return (
-    <button className="icon-button primary" onClick={exportCsv} type="button">
-      <Download size={17} aria-hidden="true" />
-      Export CSV
-    </button>
+    <div className="export-actions">
+      <a
+        className="icon-button primary"
+        download="margins-selected-clinic-distance-results.csv"
+        href={csvHref}
+        role="button"
+      >
+        <Download size={17} aria-hidden="true" />
+        Download CSV ({rows.length})
+      </a>
+      <button className="icon-button" onClick={copyCsv} type="button">
+        <Clipboard size={17} aria-hidden="true" />
+        {copyLabel}
+      </button>
+    </div>
   );
 }
 
